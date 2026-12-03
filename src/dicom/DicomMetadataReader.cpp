@@ -2,16 +2,36 @@
 
 #include <dcmtk/dcmdata/dctk.h>
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ctmri::dicom {
 namespace {
+
+std::string trimDicomPadding(std::string value) {
+    const auto isPadding = [](unsigned char ch) {
+        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+    };
+
+    const auto first =
+        std::find_if_not(value.begin(), value.end(), isPadding);
+    const auto last =
+        std::find_if_not(value.rbegin(), value.rend(), isPadding).base();
+
+    if (first >= last) {
+        return {};
+    }
+
+    return std::string(first, last);
+}
 
 bool readRequiredString(
     DcmDataset& dataset,
@@ -43,15 +63,24 @@ bool parseDecimalValues(
     std::string token;
 
     while (std::getline(stream, token, '\\')) {
+        token = trimDicomPadding(std::move(token));
+        if (token.empty()) {
+            error = std::string(
+                "Empty numeric component in DICOM attribute ") +
+                    tagName + ".";
+            return false;
+        }
+
         try {
             std::size_t parsed = 0;
             const double value = std::stod(token, &parsed);
             if (parsed != token.size() || !std::isfinite(value)) {
-                throw std::invalid_argument("not a finite decimal");
+                throw std::invalid_argument("Invalid decimal");
             }
             values.push_back(value);
         } catch (const std::exception&) {
-            error = std::string("Invalid numeric value in DICOM attribute ") +
+            error = std::string(
+                "Invalid numeric value in DICOM attribute ") +
                     tagName + ".";
             return false;
         }
@@ -91,6 +120,34 @@ bool readDecimalArray(
     for (std::size_t i = 0; i < count; ++i) {
         output[i] = values[i];
     }
+    return true;
+}
+
+bool validateImageOrientation(
+    const std::array<double, 6>& orientation,
+    std::string& error
+) {
+    constexpr double tolerance = 1.0e-4;
+
+    const auto dot = [&orientation](std::size_t lhs, std::size_t rhs) {
+        return orientation[lhs] * orientation[rhs] +
+               orientation[lhs + 1] * orientation[rhs + 1] +
+               orientation[lhs + 2] * orientation[rhs + 2];
+    };
+
+    const double rowNormSquared = dot(0, 0);
+    const double columnNormSquared = dot(3, 3);
+    const double rowColumnDot = dot(0, 3);
+
+    if (std::abs(rowNormSquared - 1.0) > tolerance ||
+        std::abs(columnNormSquared - 1.0) > tolerance ||
+        std::abs(rowColumnDot) > tolerance) {
+        error =
+            "ImageOrientationPatient must contain two unit, "
+            "orthogonal direction cosines.";
+        return false;
+    }
+
     return true;
 }
 
@@ -179,7 +236,9 @@ DicomReadResult DicomMetadataReader::read(
     if (!readDecimalArray(
             *dataset, DCM_ImageOrientationPatient, "ImageOrientationPatient",
             metadata.imageOrientationPatient.data(),
-            metadata.imageOrientationPatient.size(), result.error)) {
+            metadata.imageOrientationPatient.size(), result.error) ||
+        !validateImageOrientation(
+            metadata.imageOrientationPatient, result.error)) {
         return result;
     }
 
