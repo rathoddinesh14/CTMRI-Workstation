@@ -22,6 +22,38 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(vishwakarma)
 
+find_package(DCMTK REQUIRED)
+
+if(NOT TARGET DCMTK::DCMTK)
+    add_library(DCMTK::DCMTK INTERFACE IMPORTED)
+    set_target_properties(DCMTK::DCMTK PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${DCMTK_INCLUDE_DIRS}"
+        INTERFACE_LINK_LIBRARIES "${DCMTK_LIBRARIES}"
+    )
+endif()
+
+add_library(ctmri-dicom
+    src/dicom/DicomMetadataReader.cpp
+)
+
+target_include_directories(ctmri-dicom
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(ctmri-dicom
+    PUBLIC
+        DCMTK::DCMTK
+)
+
+target_compile_features(ctmri-dicom PUBLIC cxx_std_20)
+
+if(MSVC)
+    target_compile_options(ctmri-dicom PRIVATE /W4)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(ctmri-dicom PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 add_executable(ctmri-workstation
     src/main.cpp
 )
