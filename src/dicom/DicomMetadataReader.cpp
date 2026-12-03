@@ -248,8 +248,10 @@ DicomReadResult DicomMetadataReader::read(
         readOptionalString(*dataset, DCM_SeriesDescription);
 
     OFString rawPosition;
-    if (dataset->findAndGetOFStringArray(
-            DCM_ImagePositionPatient, rawPosition).good()) {
+    const OFCondition positionCondition =
+        dataset->findAndGetOFStringArray(
+            DCM_ImagePositionPatient, rawPosition);
+    if (positionCondition.good()) {
         std::vector<double> positionValues;
         if (!parseDecimalValues(
                 rawPosition, 3, "ImagePositionPatient",
@@ -260,6 +262,11 @@ DicomReadResult DicomMetadataReader::read(
         metadata.imagePositionPatient = std::array<double, 3>{
             positionValues[0], positionValues[1], positionValues[2]
         };
+    } else if (dataset->tagExists(DCM_ImagePositionPatient)) {
+        result.error =
+            "Invalid DICOM attribute ImagePositionPatient (" +
+            std::string(positionCondition.text()) + ").";
+        return result;
     }
 
     return result;
