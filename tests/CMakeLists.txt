@@ -1,84 +1,63 @@
-add_executable(ctmri-tests
-    test_main.cpp
-)
+# --------------------------------------------------
+# Test configuration
+# --------------------------------------------------
 
-target_compile_features(ctmri-tests PRIVATE cxx_std_20)
+function(ctmri_add_test test_source)
+    get_filename_component(test_name "${test_source}" NAME_WE)
 
-set_target_properties(ctmri-tests PROPERTIES
-    CXX_EXTENSIONS OFF
-)
+    string(REPLACE "_" "-" test_target "${test_name}")
 
-if(MSVC)
-    target_compile_options(ctmri-tests PRIVATE /W4)
-else()
-    target_compile_options(ctmri-tests PRIVATE
-        -Wall
-        -Wextra
-        -Wpedantic
+    add_executable(${test_target}
+        "${test_source}"
+    )
+
+    target_include_directories(${test_target}
+        PRIVATE
+            "${PROJECT_SOURCE_DIR}/include"
+    )
+
+    # Link project libraries when available.
+    if(TARGET ctmri-dicom)
+        target_link_libraries(${test_target}
+            PRIVATE
+                ctmri-dicom
+        )
+    endif()
+
+    ctmri_configure_target(${test_target})
+
+    add_test(
+        NAME ${test_target}
+        COMMAND ${test_target}
+    )
+endfunction()
+
+# --------------------------------------------------
+# Smoke test
+# --------------------------------------------------
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_main.cpp")
+    add_executable(ctmri-tests
+        test_main.cpp
+    )
+
+    ctmri_configure_target(ctmri-tests)
+
+    add_test(
+        NAME ctmri-smoke-test
+        COMMAND ctmri-tests
     )
 endif()
 
-add_test(
-    NAME ctmri-smoke-test
-    COMMAND ctmri-tests
+# --------------------------------------------------
+# Automatically discover test files
+# --------------------------------------------------
+
+file(GLOB_RECURSE CTMRI_TEST_SOURCES
+    CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/*_tests.cpp"
 )
 
-add_executable(ctmri-dicom-tests
-    dicom_metadata_reader_tests.cpp
-)
-
-target_link_libraries(ctmri-dicom-tests
-    PRIVATE
-        ctmri-dicom
-)
-
-target_compile_features(ctmri-dicom-tests PRIVATE cxx_std_20)
-
-set_target_properties(ctmri-dicom-tests PROPERTIES
-    CXX_EXTENSIONS OFF
-)
-
-if(MSVC)
-    target_compile_options(ctmri-dicom-tests PRIVATE /W4)
-else()
-    target_compile_options(ctmri-dicom-tests PRIVATE
-        -Wall
-        -Wextra
-        -Wpedantic
-    )
-endif()
-
-add_test(
-    NAME ctmri-dicom-metadata-tests
-    COMMAND ctmri-dicom-tests
-)
-
-add_executable(ctmri-dicom-pixel-tests
-    dicom_pixel_data_reader_tests.cpp
-)
-
-target_link_libraries(ctmri-dicom-pixel-tests
-    PRIVATE
-        ctmri-dicom
-)
-
-target_compile_features(ctmri-dicom-pixel-tests PRIVATE cxx_std_20)
-
-set_target_properties(ctmri-dicom-pixel-tests PROPERTIES
-    CXX_EXTENSIONS OFF
-)
-
-if(MSVC)
-    target_compile_options(ctmri-dicom-pixel-tests PRIVATE /W4)
-else()
-    target_compile_options(ctmri-dicom-pixel-tests PRIVATE
-        -Wall
-        -Wextra
-        -Wpedantic
-    )
-endif()
-
-add_test(
-    NAME ctmri-dicom-pixel-data-tests
-    COMMAND ctmri-dicom-pixel-tests
-)
+foreach(test_source IN LISTS CTMRI_TEST_SOURCES)
+    ctmri_add_test("${test_source}")
+endforeach()
