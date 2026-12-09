@@ -1,4 +1,3 @@
-
 cmake_minimum_required(VERSION 3.25)
 
 project(CTMRIWorkstation VERSION 0.1.0 LANGUAGES C CXX)
@@ -34,6 +33,7 @@ endif()
 
 add_library(ctmri-dicom
     src/dicom/DicomMetadataReader.cpp
+    src/dicom/DicomPixelDataReader.cpp
 )
 
 target_include_directories(ctmri-dicom
