@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <limits>
 #include <string>
 #include <vector>
 
@@ -43,7 +42,6 @@ bool readOptionalDecimal(
     Float64 raw = defaultValue;
     const OFCondition condition = dataset.findAndGetFloat64(tag, raw);
     if (condition.bad()) {
-        // Rescale Slope and Intercept have defined defaults when absent.
         if (condition == EC_TagNotFound) {
             value = defaultValue;
             return true;
@@ -60,12 +58,11 @@ bool readOptionalDecimal(
     return true;
 }
 
-bool decodeSample(
+std::int32_t decodeSample(
     std::uint32_t raw,
     std::uint16_t bitsStored,
     std::uint16_t highBit,
-    bool isSigned,
-    std::int32_t& value
+    bool isSigned
 ) {
     const std::uint16_t shift =
         static_cast<std::uint16_t>(highBit + 1U - bitsStored);
@@ -75,8 +72,7 @@ bool decodeSample(
         (static_cast<std::uint64_t>(raw) >> shift) & mask;
 
     if (!isSigned) {
-        value = static_cast<std::int32_t>(sample);
-        return true;
+        return static_cast<std::int32_t>(sample);
     }
 
     const std::uint64_t signBit = std::uint64_t{1} << (bitsStored - 1U);
@@ -84,11 +80,9 @@ bool decodeSample(
         const std::int64_t signedValue =
             static_cast<std::int64_t>(sample) -
             static_cast<std::int64_t>(std::uint64_t{1} << bitsStored);
-        value = static_cast<std::int32_t>(signedValue);
-    } else {
-        value = static_cast<std::int32_t>(sample);
+        return static_cast<std::int32_t>(signedValue);
     }
-    return true;
+    return static_cast<std::int32_t>(sample);
 }
 
 } // namespace
@@ -125,8 +119,6 @@ DicomPixelDataReadResult DicomPixelDataReader::read(
         return result;
     }
 
-    // This first implementation deliberately rejects encapsulated/compressed
-    // transfer syntaxes instead of returning incomplete or misleading pixels.
     const DcmXfer transferSyntax(dataset->getOriginalXfer());
     if (transferSyntax.isEncapsulated()) {
         result.error = std::string("Unsupported compressed DICOM transfer syntax: ") +
@@ -178,30 +170,35 @@ DicomPixelDataReadResult DicomPixelDataReader::read(
         return result;
     }
 
-    Uint16 samplesPerPixel = 1;
-    const OFCondition samplesCondition =
-        dataset->findAndGetUint16(DCM_SamplesPerPixel, samplesPerPixel);
-    if (samplesCondition.good() && samplesPerPixel != 1) {
+    Uint16 samplesPerPixel = 0;
+    if (dataset->findAndGetUint16(DCM_SamplesPerPixel, samplesPerPixel).bad()) {
+        result.error = "Missing or invalid required DICOM attribute SamplesPerPixel.";
+        return result;
+    }
+    if (samplesPerPixel != 1) {
         result.error = "Only monochrome DICOM images with SamplesPerPixel=1 are supported.";
         return result;
     }
 
     OFString photometric;
     if (dataset->findAndGetOFStringArray(
-            DCM_PhotometricInterpretation, photometric).good()) {
-        const std::string value(photometric.c_str());
-        if (value != "MONOCHROME1" && value != "MONOCHROME2") {
-            result.error = "Only MONOCHROME1 and MONOCHROME2 images are supported.";
-            return result;
-        }
+            DCM_PhotometricInterpretation, photometric).bad()) {
+        result.error =
+            "Missing or invalid required DICOM attribute PhotometricInterpretation.";
+        return result;
+    }
+    const std::string photometricValue(photometric.c_str());
+    if (photometricValue != "MONOCHROME1" &&
+        photometricValue != "MONOCHROME2") {
+        result.error = "Only MONOCHROME1 and MONOCHROME2 images are supported.";
+        return result;
     }
 
     OFString frames;
-    if (dataset->findAndGetOFStringArray(DCM_NumberOfFrames, frames).good()) {
-        if (std::string(frames.c_str()) != "1") {
-            result.error = "Multi-frame DICOM images are not supported by this reader.";
-            return result;
-        }
+    if (dataset->findAndGetOFStringArray(DCM_NumberOfFrames, frames).good() &&
+        std::string(frames.c_str()) != "1") {
+        result.error = "Multi-frame DICOM images are not supported by this reader.";
+        return result;
     }
 
     OFString modality;
@@ -212,7 +209,6 @@ DicomPixelDataReadResult DicomPixelDataReader::read(
     const std::size_t sampleCount =
         static_cast<std::size_t>(pixels.rows) *
         static_cast<std::size_t>(pixels.columns);
-
     if (sampleCount > pixels.storedValues.max_size()) {
         result.error = "DICOM image dimensions exceed the supported pixel buffer size.";
         return result;
@@ -250,12 +246,11 @@ DicomPixelDataReadResult DicomPixelDataReader::read(
 
     pixels.storedValues.resize(sampleCount);
     for (std::size_t i = 0; i < sampleCount; ++i) {
-        decodeSample(
+        pixels.storedValues[i] = decodeSample(
             rawValues[i],
             pixels.bitsStored,
             pixels.highBit,
-            pixels.pixelRepresentation == 1,
-            pixels.storedValues[i]);
+            pixels.pixelRepresentation == 1);
     }
 
     double slope = 1.0;
