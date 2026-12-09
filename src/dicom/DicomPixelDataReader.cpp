@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -202,9 +203,13 @@ DicomPixelDataReadResult DicomPixelDataReader::read(
     }
 
     OFString modality;
-    if (dataset->findAndGetOFStringArray(DCM_Modality, modality).good()) {
-        pixels.modality = modality.c_str();
+    if (dataset->findAndGetOFStringArray(
+            DCM_Modality, modality).bad()) {
+        result.error =
+            "Missing or invalid required DICOM attribute Modality.";
+        return result;
     }
+    pixels.modality = modality.c_str();
 
     const std::size_t sampleCount =
         static_cast<std::size_t>(pixels.rows) *
@@ -214,7 +219,13 @@ DicomPixelDataReadResult DicomPixelDataReader::read(
         return result;
     }
 
-    std::vector<std::uint32_t> rawValues(sampleCount);
+    std::vector<std::uint32_t> rawValues;
+    try {
+        rawValues.resize(sampleCount);
+    } catch (const std::bad_alloc&) {
+        result.error = "Unable to allocate memory for DICOM PixelData.";
+        return result;
+    }
 
     if (pixels.bitsAllocated == 8) {
         const Uint8* data = nullptr;
@@ -244,7 +255,14 @@ DicomPixelDataReadResult DicomPixelDataReader::read(
         }
     }
 
-    pixels.storedValues.resize(sampleCount);
+    try {
+        pixels.storedValues.resize(sampleCount);
+        pixels.modalityValues.resize(sampleCount);
+    } catch (const std::bad_alloc&) {
+        result.error = "Unable to allocate memory for decoded DICOM pixels.";
+        return result;
+    }
+
     for (std::size_t i = 0; i < sampleCount; ++i) {
         pixels.storedValues[i] = decodeSample(
             rawValues[i],
@@ -270,7 +288,6 @@ DicomPixelDataReadResult DicomPixelDataReader::read(
         }
     }
 
-    pixels.modalityValues.resize(sampleCount);
     for (std::size_t i = 0; i < sampleCount; ++i) {
         const double stored = static_cast<double>(pixels.storedValues[i]);
         pixels.modalityValues[i] =

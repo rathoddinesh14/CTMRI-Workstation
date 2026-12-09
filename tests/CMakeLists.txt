@@ -1,63 +1,34 @@
-# --------------------------------------------------
-# Test configuration
-# --------------------------------------------------
+# Catch2 provides Catch.cmake for automatic test discovery.
+include(Catch)
 
-function(ctmri_add_test test_source)
-    get_filename_component(test_name "${test_source}" NAME_WE)
-
-    string(REPLACE "_" "-" test_target "${test_name}")
-
-    add_executable(${test_target}
-        "${test_source}"
-    )
-
-    target_include_directories(${test_target}
-        PRIVATE
-            "${PROJECT_SOURCE_DIR}/include"
-    )
-
-    # Link project libraries when available.
-    if(TARGET ctmri-dicom)
-        target_link_libraries(${test_target}
-            PRIVATE
-                ctmri-dicom
-        )
-    endif()
-
-    ctmri_configure_target(${test_target})
-
-    add_test(
-        NAME ${test_target}
-        COMMAND ${test_target}
-    )
-endfunction()
-
-# --------------------------------------------------
-# Smoke test
-# --------------------------------------------------
-
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_main.cpp")
-    add_executable(ctmri-tests
-        test_main.cpp
-    )
-
-    ctmri_configure_target(ctmri-tests)
-
-    add_test(
-        NAME ctmri-smoke-test
-        COMMAND ctmri-tests
-    )
-endif()
-
-# --------------------------------------------------
-# Automatically discover test files
-# --------------------------------------------------
-
-file(GLOB_RECURSE CTMRI_TEST_SOURCES
-    CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/*_tests.cpp"
+add_executable(ctmri-smoke-tests
+    test_main.cpp
 )
+target_link_libraries(ctmri-smoke-tests
+    PRIVATE
+        Catch2::Catch2WithMain
+)
+ctmri_configure_target(ctmri-smoke-tests)
+catch_discover_tests(ctmri-smoke-tests)
 
-foreach(test_source IN LISTS CTMRI_TEST_SOURCES)
-    ctmri_add_test("${test_source}")
-endforeach()
+add_executable(ctmri-dicom-metadata-tests
+    dicom_metadata_reader_tests.cpp
+)
+target_link_libraries(ctmri-dicom-metadata-tests
+    PRIVATE
+        Catch2::Catch2WithMain
+        ctmri-dicom
+)
+ctmri_configure_target(ctmri-dicom-metadata-tests)
+catch_discover_tests(ctmri-dicom-metadata-tests)
+
+add_executable(ctmri-dicom-pixel-tests
+    dicom_pixel_data_reader_tests.cpp
+)
+target_link_libraries(ctmri-dicom-pixel-tests
+    PRIVATE
+        Catch2::Catch2WithMain
+        ctmri-dicom
+)
+ctmri_configure_target(ctmri-dicom-pixel-tests)
+catch_discover_tests(ctmri-dicom-pixel-tests)

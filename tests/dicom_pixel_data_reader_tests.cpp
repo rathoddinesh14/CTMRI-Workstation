@@ -1,30 +1,41 @@
 #include <ctmri/dicom/DicomPixelDataReader.hpp>
 
+#include <catch2/catch_test_macros.hpp>
 #include <dcmtk/dcmdata/dctk.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
-#include <cstdlib>
 #include <filesystem>
-#include <iostream>
 #include <string>
 #include <vector>
 
 namespace {
 
-int failures = 0;
-std::filesystem::path fixtureDirectory;
-
-void expect(bool condition, const std::string& message) {
-    if (!condition) {
-        std::cerr << "[FAIL] " << message << '\n';
-        ++failures;
+class TemporaryDirectory {
+public:
+    TemporaryDirectory() {
+        static std::atomic<unsigned long> sequence{0};
+        const auto timestamp =
+            std::chrono::steady_clock::now().time_since_epoch().count();
+        path = std::filesystem::temp_directory_path() /
+            ("ctmri_pixel_tests_" + std::to_string(timestamp) + "_" +
+             std::to_string(sequence.fetch_add(1)));
+        std::filesystem::create_directories(path);
     }
-}
 
-std::filesystem::path fixture(const char* name) {
-    return fixtureDirectory / name;
-}
+    ~TemporaryDirectory() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+
+    std::filesystem::path file(const char* name) const {
+        return path / name;
+    }
+
+private:
+    std::filesystem::path path;
+};
 
 bool writeBaseDicom(
     const std::filesystem::path& path,
@@ -62,14 +73,12 @@ bool writeBaseDicom(
     dataset->putAndInsertUint16(DCM_BitsStored, bitsStored);
     dataset->putAndInsertUint16(DCM_HighBit, highBit);
     dataset->putAndInsertUint16(DCM_PixelRepresentation, pixelRepresentation);
-
     if (slope != nullptr) {
         dataset->putAndInsertString(DCM_RescaleSlope, slope);
     }
     if (intercept != nullptr) {
         dataset->putAndInsertString(DCM_RescaleIntercept, intercept);
     }
-
     dataset->putAndInsertUint16Array(DCM_PixelData, words, wordCount);
     return file.saveFile(
         path.string().c_str(), EXS_LittleEndianExplicit).good();
@@ -104,196 +113,174 @@ bool writeEightBitDicom(
         path.string().c_str(), EXS_LittleEndianExplicit).good();
 }
 
-void testReadsUnsigned16BitPixels() {
-    const Uint16 words[] = {0, 100, 200, 65535};
-    const auto path = fixture("unsigned16.dcm");
-    expect(writeBaseDicom(path, 16, 16, 15, 0, words, 4),
-           "unsigned 16-bit fixture should be written");
-
-    const ctmri::dicom::DicomPixelDataReader reader;
-    const auto result = reader.read(path);
-    expect(static_cast<bool>(result), "unsigned 16-bit image should decode");
-    if (result) {
-        const std::vector<std::int32_t> expected{0, 100, 200, 65535};
-        expect(result.pixelData.storedValues == expected,
-               "unsigned 16-bit values should be preserved");
-    }
-}
-
-void testReadsUnsignedEightBitPixels() {
-    const Uint8 bytes[] = {0, 1, 127, 255};
-    const auto path = fixture("unsigned8.dcm");
-    expect(writeEightBitDicom(path, bytes, 4, 8, 7, 0),
-           "unsigned 8-bit fixture should be written");
-
-    const ctmri::dicom::DicomPixelDataReader reader;
-    const auto result = reader.read(path);
-    expect(static_cast<bool>(result), "unsigned 8-bit image should decode");
-    if (result) {
-        const std::vector<std::int32_t> expected{0, 1, 127, 255};
-        expect(result.pixelData.storedValues == expected,
-               "unsigned 8-bit values should be preserved");
-    }
-}
-
-void testReadsSignedEightBitPixels() {
-    const Uint8 bytes[] = {0x00, 0x7F, 0x80, 0xFF};
-    const auto path = fixture("signed8.dcm");
-    expect(writeEightBitDicom(path, bytes, 4, 8, 7, 1),
-           "signed 8-bit fixture should be written");
-
-    const ctmri::dicom::DicomPixelDataReader reader;
-    const auto result = reader.read(path);
-    expect(static_cast<bool>(result), "signed 8-bit image should decode");
-    if (result) {
-        const std::vector<std::int32_t> expected{0, 127, -128, -1};
-        expect(result.pixelData.storedValues == expected,
-               "signed 8-bit values should be sign-extended");
-    }
-}
-
-void testDecodesSignedTwelveBitPixelsAndCtRescale() {
-    const Uint16 words[] = {0x0000, 0x07FF, 0x0800, 0x0FFF};
-    const auto path = fixture("signed12_ct.dcm");
-    expect(writeBaseDicom(
-               path, 16, 12, 11, 1, words, 4, "CT", "2", "-1024"),
-           "signed 12-bit CT fixture should be written");
-
-    const ctmri::dicom::DicomPixelDataReader reader;
-    const auto result = reader.read(path);
-    expect(static_cast<bool>(result), "signed 12-bit CT image should decode");
-    if (result) {
-        const std::vector<std::int32_t> expectedStored{0, 2047, -2048, -1};
-        const std::vector<double> expectedModality{
-            -1024.0, 3070.0, -5120.0, -1026.0
-        };
-        expect(result.pixelData.storedValues == expectedStored,
-               "12-bit signed samples should be sign-extended correctly");
-        expect(result.pixelData.modalityValues.size() == 4,
-               "four CT modality values should be returned");
-        if (result.pixelData.modalityValues.size() == 4) {
-            for (std::size_t i = 0; i < 4; ++i) {
-                expect(std::abs(result.pixelData.modalityValues[i] -
-                                expectedModality[i]) < 1.0e-9,
-                       "CT rescale should apply slope and intercept");
-            }
-        }
-    }
-}
-
-void testExtractsBitsUsingHighBitPosition() {
-    // BitsStored=12 and HighBit=14 means the stored value occupies bits 3..14.
-    const Uint16 words[] = {0x0000, 0x3FF8, 0x4000, 0x7FF8};
-    const auto path = fixture("highbit_offset.dcm");
-    expect(writeBaseDicom(path, 16, 12, 14, 1, words, 4),
-           "non-default HighBit fixture should be written");
-
-    const ctmri::dicom::DicomPixelDataReader reader;
-    const auto result = reader.read(path);
-    expect(static_cast<bool>(result), "non-default HighBit image should decode");
-    if (result) {
-        const std::vector<std::int32_t> expected{0, 2047, -2048, -1};
-        expect(result.pixelData.storedValues == expected,
-               "sample bits should be shifted according to HighBit");
-    }
-}
-
-void testDoesNotApplyCtRescaleToMri() {
-    const Uint16 words[] = {0, 10, 20, 30};
-    const auto path = fixture("mri_identity.dcm");
-    expect(writeBaseDicom(
-               path, 16, 16, 15, 0, words, 4, "MR", "3", "-100"),
-           "MRI fixture should be written");
-
-    const ctmri::dicom::DicomPixelDataReader reader;
-    const auto result = reader.read(path);
-    expect(static_cast<bool>(result), "MRI image should decode");
-    if (result) {
-        const std::vector<double> expected{0.0, 10.0, 20.0, 30.0};
-        expect(result.pixelData.modalityValues == expected,
-               "MRI values should remain stored intensity values");
-    }
-}
-
-void testRejectsMissingSamplesPerPixel() {
-    const Uint16 words[] = {0, 1, 2, 3};
-    const auto path = fixture("missing_samples_per_pixel.dcm");
-    expect(writeBaseDicom(
-               path, 16, 16, 15, 0, words, 4, "CT", "1", "0", false, true),
-           "missing SamplesPerPixel fixture should be written");
-
-    const ctmri::dicom::DicomPixelDataReader reader;
-    const auto result = reader.read(path);
-    expect(!static_cast<bool>(result),
-           "missing SamplesPerPixel should be rejected");
-    expect(result.error.find("SamplesPerPixel") != std::string::npos,
-           "missing SamplesPerPixel should produce a specific error");
-}
-
-void testRejectsMissingPhotometricInterpretation() {
-    const Uint16 words[] = {0, 1, 2, 3};
-    const auto path = fixture("missing_photometric.dcm");
-    expect(writeBaseDicom(
-               path, 16, 16, 15, 0, words, 4, "CT", "1", "0", true, false),
-           "missing PhotometricInterpretation fixture should be written");
-
-    const ctmri::dicom::DicomPixelDataReader reader;
-    const auto result = reader.read(path);
-    expect(!static_cast<bool>(result),
-           "missing PhotometricInterpretation should be rejected");
-    expect(result.error.find("PhotometricInterpretation") != std::string::npos,
-           "missing PhotometricInterpretation should produce a specific error");
-}
-
-void testRejectsUnsupportedBitsAllocated() {
-    const Uint16 words[] = {0, 1, 2, 3};
-    const auto path = fixture("unsupported_bits.dcm");
-    expect(writeBaseDicom(path, 32, 16, 15, 0, words, 4),
-           "unsupported-bit-depth fixture should be written");
-
-    const ctmri::dicom::DicomPixelDataReader reader;
-    const auto result = reader.read(path);
-    expect(!static_cast<bool>(result),
-           "unsupported BitsAllocated should be rejected");
-    expect(result.error.find("8-bit and 16-bit") != std::string::npos,
-           "unsupported bit-depth error should be actionable");
-}
-
-void testRejectsMissingFile() {
-    const ctmri::dicom::DicomPixelDataReader reader;
-    const auto result = reader.read(fixture("missing.dcm"));
-    expect(!static_cast<bool>(result), "missing DICOM file should be rejected");
-    expect(!result.error.empty(), "missing file should return an error");
-}
-
 } // namespace
 
-int main() {
-    const auto timestamp =
-        std::chrono::steady_clock::now().time_since_epoch().count();
-    fixtureDirectory = std::filesystem::temp_directory_path() /
-        ("ctmri_pixel_tests_" + std::to_string(timestamp));
-    std::filesystem::create_directories(fixtureDirectory);
+TEST_CASE("DICOM pixel reader decodes unsigned 16-bit pixels", "[dicom][pixel]") {
+    TemporaryDirectory temp;
+    const Uint16 words[] = {0, 100, 200, 65535};
+    const auto path = temp.file("unsigned16.dcm");
+    REQUIRE(writeBaseDicom(path, 16, 16, 15, 0, words, 4));
 
-    testReadsUnsigned16BitPixels();
-    testReadsUnsignedEightBitPixels();
-    testReadsSignedEightBitPixels();
-    testDecodesSignedTwelveBitPixelsAndCtRescale();
-    testExtractsBitsUsingHighBitPosition();
-    testDoesNotApplyCtRescaleToMri();
-    testRejectsMissingSamplesPerPixel();
-    testRejectsMissingPhotometricInterpretation();
-    testRejectsUnsupportedBitsAllocated();
-    testRejectsMissingFile();
+    ctmri::dicom::DicomPixelDataReader reader;
+    const auto result = reader.read(path);
 
-    std::error_code ignored;
-    std::filesystem::remove_all(fixtureDirectory, ignored);
+    REQUIRE(result);
+    CHECK(result.pixelData.rows == 2);
+    CHECK(result.pixelData.columns == 2);
+    CHECK(result.pixelData.storedValues ==
+          std::vector<std::int32_t>{0, 100, 200, 65535});
+}
 
-    if (failures != 0) {
-        std::cerr << failures << " DICOM pixel test(s) failed.\n";
-        return EXIT_FAILURE;
+TEST_CASE("DICOM pixel reader decodes unsigned 8-bit pixels", "[dicom][pixel]") {
+    TemporaryDirectory temp;
+    const Uint8 bytes[] = {0, 1, 127, 255};
+    const auto path = temp.file("unsigned8.dcm");
+    REQUIRE(writeEightBitDicom(path, bytes, 4, 8, 7, 0));
+
+    ctmri::dicom::DicomPixelDataReader reader;
+    const auto result = reader.read(path);
+
+    REQUIRE(result);
+    CHECK(result.pixelData.storedValues ==
+          std::vector<std::int32_t>{0, 1, 127, 255});
+}
+
+TEST_CASE("DICOM pixel reader decodes signed 8-bit pixels", "[dicom][pixel]") {
+    TemporaryDirectory temp;
+    const Uint8 bytes[] = {0x00, 0x7F, 0x80, 0xFF};
+    const auto path = temp.file("signed8.dcm");
+    REQUIRE(writeEightBitDicom(path, bytes, 4, 8, 7, 1));
+
+    ctmri::dicom::DicomPixelDataReader reader;
+    const auto result = reader.read(path);
+
+    REQUIRE(result);
+    CHECK(result.pixelData.storedValues ==
+          std::vector<std::int32_t>{0, 127, -128, -1});
+}
+
+TEST_CASE("DICOM pixel reader decodes signed 12-bit CT pixels and rescale", "[dicom][pixel][ct]") {
+    TemporaryDirectory temp;
+    const Uint16 words[] = {0x0000, 0x07FF, 0x0800, 0x0FFF};
+    const auto path = temp.file("signed12_ct.dcm");
+    REQUIRE(writeBaseDicom(
+        path, 16, 12, 11, 1, words, 4, "CT", "2", "-1024"));
+
+    ctmri::dicom::DicomPixelDataReader reader;
+    const auto result = reader.read(path);
+
+    REQUIRE(result);
+    CHECK(result.pixelData.storedValues ==
+          std::vector<std::int32_t>{0, 2047, -2048, -1});
+    REQUIRE(result.pixelData.modalityValues.size() == 4);
+    const std::vector<double> expected{-1024.0, 3070.0, -5120.0, -1026.0};
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        CHECK(std::abs(result.pixelData.modalityValues[i] - expected[i]) <
+              1.0e-9);
     }
+}
 
-    std::cout << "All DICOM pixel data tests passed.\n";
-    return EXIT_SUCCESS;
+TEST_CASE("DICOM pixel reader extracts samples with non-default HighBit", "[dicom][pixel]") {
+    TemporaryDirectory temp;
+    const Uint16 words[] = {0x0000, 0x3FF8, 0x4000, 0x7FF8};
+    const auto path = temp.file("highbit_offset.dcm");
+    REQUIRE(writeBaseDicom(path, 16, 12, 14, 1, words, 4));
+
+    ctmri::dicom::DicomPixelDataReader reader;
+    const auto result = reader.read(path);
+
+    REQUIRE(result);
+    CHECK(result.pixelData.storedValues ==
+          std::vector<std::int32_t>{0, 2047, -2048, -1});
+}
+
+TEST_CASE("DICOM pixel reader preserves MRI stored intensity", "[dicom][pixel][mr]") {
+    TemporaryDirectory temp;
+    const Uint16 words[] = {0, 10, 20, 30};
+    const auto path = temp.file("mri_identity.dcm");
+    REQUIRE(writeBaseDicom(
+        path, 16, 16, 15, 0, words, 4, "MR", "3", "-100"));
+
+    ctmri::dicom::DicomPixelDataReader reader;
+    const auto result = reader.read(path);
+
+    REQUIRE(result);
+    CHECK(result.pixelData.modalityValues ==
+          std::vector<double>{0.0, 10.0, 20.0, 30.0});
+}
+
+TEST_CASE("DICOM pixel reader rejects missing SamplesPerPixel", "[dicom][pixel]") {
+    TemporaryDirectory temp;
+    const Uint16 words[] = {0, 1, 2, 3};
+    const auto path = temp.file("missing_samples_per_pixel.dcm");
+    REQUIRE(writeBaseDicom(
+        path, 16, 16, 15, 0, words, 4, "CT", "1", "0", false, true));
+
+    ctmri::dicom::DicomPixelDataReader reader;
+    const auto result = reader.read(path);
+
+    REQUIRE_FALSE(result);
+    CHECK(result.error.find("SamplesPerPixel") != std::string::npos);
+}
+
+TEST_CASE("DICOM pixel reader rejects missing PhotometricInterpretation", "[dicom][pixel]") {
+    TemporaryDirectory temp;
+    const Uint16 words[] = {0, 1, 2, 3};
+    const auto path = temp.file("missing_photometric.dcm");
+    REQUIRE(writeBaseDicom(
+        path, 16, 16, 15, 0, words, 4, "CT", "1", "0", true, false));
+
+    ctmri::dicom::DicomPixelDataReader reader;
+    const auto result = reader.read(path);
+
+    REQUIRE_FALSE(result);
+    CHECK(result.error.find("PhotometricInterpretation") != std::string::npos);
+}
+
+TEST_CASE("DICOM pixel reader rejects missing Modality", "[dicom][pixel]") {
+    TemporaryDirectory temp;
+    const auto path = temp.file("missing_modality.dcm");
+    const Uint16 words[] = {0, 1, 2, 3};
+
+    DcmFileFormat file;
+    DcmDataset* dataset = file.getDataset();
+    dataset->putAndInsertUint16(DCM_Rows, 2);
+    dataset->putAndInsertUint16(DCM_Columns, 2);
+    dataset->putAndInsertUint16(DCM_SamplesPerPixel, 1);
+    dataset->putAndInsertString(DCM_PhotometricInterpretation, "MONOCHROME2");
+    dataset->putAndInsertUint16(DCM_BitsAllocated, 16);
+    dataset->putAndInsertUint16(DCM_BitsStored, 16);
+    dataset->putAndInsertUint16(DCM_HighBit, 15);
+    dataset->putAndInsertUint16(DCM_PixelRepresentation, 0);
+    dataset->putAndInsertUint16Array(DCM_PixelData, words, 4);
+    REQUIRE(file.saveFile(
+        path.string().c_str(), EXS_LittleEndianExplicit).good());
+
+    ctmri::dicom::DicomPixelDataReader reader;
+    const auto result = reader.read(path);
+
+    REQUIRE_FALSE(result);
+    CHECK(result.error.find("Modality") != std::string::npos);
+}
+
+TEST_CASE("DICOM pixel reader rejects unsupported BitsAllocated", "[dicom][pixel]") {
+    TemporaryDirectory temp;
+    const Uint16 words[] = {0, 1, 2, 3};
+    const auto path = temp.file("unsupported_bits.dcm");
+    REQUIRE(writeBaseDicom(path, 32, 16, 15, 0, words, 4));
+
+    ctmri::dicom::DicomPixelDataReader reader;
+    const auto result = reader.read(path);
+
+    REQUIRE_FALSE(result);
+    CHECK(result.error.find("8-bit and 16-bit") != std::string::npos);
+}
+
+TEST_CASE("DICOM pixel reader rejects missing file", "[dicom][pixel]") {
+    TemporaryDirectory temp;
+    ctmri::dicom::DicomPixelDataReader reader;
+    const auto result = reader.read(temp.file("missing.dcm"));
+
+    REQUIRE_FALSE(result);
+    CHECK_FALSE(result.error.empty());
 }
