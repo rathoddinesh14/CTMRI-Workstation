@@ -1,54 +1,34 @@
-add_executable(ctmri-tests
+# Catch2 provides Catch.cmake for automatic test discovery.
+include(Catch)
+
+add_executable(ctmri-smoke-tests
     test_main.cpp
 )
-
-target_compile_features(ctmri-tests PRIVATE cxx_std_20)
-
-set_target_properties(ctmri-tests PROPERTIES
-    CXX_EXTENSIONS OFF
+target_link_libraries(ctmri-smoke-tests
+    PRIVATE
+        Catch2::Catch2WithMain
 )
+ctmri_configure_target(ctmri-smoke-tests)
+catch_discover_tests(ctmri-smoke-tests)
 
-if(MSVC)
-    target_compile_options(ctmri-tests PRIVATE /W4)
-else()
-    target_compile_options(ctmri-tests PRIVATE
-        -Wall
-        -Wextra
-        -Wpedantic
-    )
-endif()
-
-add_test(
-    NAME ctmri-smoke-test
-    COMMAND ctmri-tests
-)
-
-add_executable(ctmri-dicom-tests
+add_executable(ctmri-dicom-metadata-tests
     dicom_metadata_reader_tests.cpp
 )
-
-target_link_libraries(ctmri-dicom-tests
+target_link_libraries(ctmri-dicom-metadata-tests
     PRIVATE
+        Catch2::Catch2WithMain
         ctmri-dicom
 )
+ctmri_configure_target(ctmri-dicom-metadata-tests)
+catch_discover_tests(ctmri-dicom-metadata-tests)
 
-target_compile_features(ctmri-dicom-tests PRIVATE cxx_std_20)
-
-set_target_properties(ctmri-dicom-tests PROPERTIES
-    CXX_EXTENSIONS OFF
+add_executable(ctmri-dicom-pixel-tests
+    dicom_pixel_data_reader_tests.cpp
 )
-
-if(MSVC)
-    target_compile_options(ctmri-dicom-tests PRIVATE /W4)
-else()
-    target_compile_options(ctmri-dicom-tests PRIVATE
-        -Wall
-        -Wextra
-        -Wpedantic
-    )
-endif()
-
-add_test(
-    NAME ctmri-dicom-metadata-tests
-    COMMAND ctmri-dicom-tests
+target_link_libraries(ctmri-dicom-pixel-tests
+    PRIVATE
+        Catch2::Catch2WithMain
+        ctmri-dicom
 )
+ctmri_configure_target(ctmri-dicom-pixel-tests)
+catch_discover_tests(ctmri-dicom-pixel-tests)
